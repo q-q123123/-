@@ -8,7 +8,7 @@
   var Chart = window.WTChart;
   var Sync = window.WTSync || { statusText: function () { return '本机模式'; } };
 
-  var VERSION = '1.11.2';
+  var VERSION = '1.12.0';
 
   var app = {
     repo: null,
@@ -54,8 +54,16 @@
     };
   }
 
+  /* 导出文件：把文本变成用户手上的文件。
+   * 网页里 <a download> 能直接存进「下载」文件夹；
+   * 但 Capacitor 的安卓 WebView 会静默忽略对 blob: URL 的 download 属性
+   * （点了没反应、不报错），所以原生壳里改走系统分享面板。
+   * 返回值用于给用户可验证的反馈，而不是无条件报「已导出」。 */
   function download(filename, text, mime) {
-    var blob = new Blob([text], { type: (mime || 'text/plain') + ';charset=utf-8' });
+    var type = (mime || 'text/plain') + ';charset=utf-8';
+    if (isNativeShell()) return nativeShare(filename, text, mime || 'text/plain');
+
+    var blob = new Blob([text], { type: type });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
@@ -64,6 +72,66 @@
     a.click();
     document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    return Promise.resolve('saved');
+  }
+
+  /* 安卓壳内导出：先写入缓存目录（Share 需要真实 file:// 路径，blob: 原生层读不到），
+   * 再弹出系统分享面板，用户可以发到微信 / 邮件 / 保存到文件。
+   * 用 Cache 目录：Capacitor 的 FileProvider 默认只允许分享缓存目录，
+   * 写到别处会报「不能分享这个文件」。 */
+  function nativeShare(filename, text, mime) {
+    var Plugins = (window.Capacitor && window.Capacitor.Plugins) || {};
+    var Filesystem = Plugins.Filesystem;
+    var Share = Plugins.Share;
+
+    if (!Filesystem || !Share) {
+      return Promise.reject(new Error('缺少分享插件，请更新到最新版 App'));
+    }
+
+    // 传 Blob 而不是字符串：插件会自动转 base64，避开老 WebView 的长字符串限制
+    var data = text;
+    try {
+      if (window.Blob && window.FileReader && window.FileReader.prototype.readAsDataURL) {
+        data = new Blob([text], { type: (mime || 'text/plain') + ';charset=utf-8' });
+      }
+    } catch (e) { data = text; }
+
+    return Filesystem.writeFile({
+      path: filename,
+      data: data,
+      directory: 'CACHE',
+      recursive: true
+    }).then(function (res) {
+      return Share.share({
+        title: filename,
+        text: filename,
+        files: [res.uri],
+        dialogTitle: '导出 ' + filename
+      }).then(function () { return res.uri; });
+    }).then(function (uri) {
+      // 分享面板返回后清理缓存里的临时副本（失败也无所谓）
+      try {
+        return Filesystem.deleteFile({ path: filename, directory: 'CACHE' })
+          .catch(function () {})
+          .then(function () { return 'shared'; });
+      } catch (e) { return 'shared'; }
+    }).catch(function (err) {
+      // 用户主动取消分享不算失败
+      var msg = String((err && err.message) || err || '');
+      if (/cancel|取消|abort|dismiss/i.test(msg)) return 'cancelled';
+      throw err;
+    });
+  }
+
+  /* 统一的导出反馈：只在真的成功后才说成功 */
+  function reportExport(label, p) {
+    Promise.resolve(p).then(function (status) {
+      if (status === 'cancelled') return toast(label + '已取消');
+      if (status === 'shared') return toast(label + '已生成，在分享面板里选「保存到文件」或发给自己', 'good');
+      toast(label + '已保存到下载文件夹', 'good');
+    }).catch(function (err) {
+      toast(label + '失败：' + ((err && err.message) || err), 'bad');
+    });
   }
 
   function stamp() {
@@ -1394,12 +1462,10 @@
         render();
         break;
       case 'export-json':
-        download('体重趋势-备份-' + stamp() + '.json', app.repo.exportJSON(), 'application/json');
-        toast('已导出 JSON', 'good');
+        reportExport('JSON 备份', download('体重趋势-备份-' + stamp() + '.json', app.repo.exportJSON(), 'application/json'));
         break;
       case 'export-csv':
-        download('体重趋势-' + stamp() + '.csv', app.repo.exportCSV(), 'text/csv');
-        toast('已导出 CSV', 'good');
+        reportExport('CSV', download('体重趋势-' + stamp() + '.csv', app.repo.exportCSV(), 'text/csv'));
         break;
       case 'import': {
         var input = $('#importFile');
@@ -1429,8 +1495,7 @@
         break;
       }
       case 'csv-template':
-        download('体重趋势-导入模板.csv', app.repo.csvTemplate(), 'text/csv');
-        toast('模板已下载');
+        reportExport('CSV 模板', download('体重趋势-导入模板.csv', app.repo.csvTemplate(), 'text/csv'));
         break;
       case 'demo': {
         if (!window.confirm('载入 85 天演示数据？会覆盖现有记录（会先自动备份）。')) break;
