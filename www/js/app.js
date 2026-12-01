@@ -8,7 +8,7 @@
   var Chart = window.WTChart;
   var Sync = window.WTSync || { statusText: function () { return '本机模式'; } };
 
-  var VERSION = '1.12.0';
+  var VERSION = '1.12.1';
 
   var app = {
     repo: null,
@@ -88,18 +88,14 @@
       return Promise.reject(new Error('缺少分享插件，请更新到最新版 App'));
     }
 
-    // 传 Blob 而不是字符串：插件会自动转 base64，避开老 WebView 的长字符串限制
-    var data = text;
-    try {
-      if (window.Blob && window.FileReader && window.FileReader.prototype.readAsDataURL) {
-        data = new Blob([text], { type: (mime || 'text/plain') + ';charset=utf-8' });
-      }
-    } catch (e) { data = text; }
-
     return Filesystem.writeFile({
       path: filename,
-      data: data,
+      // 必须传字符串：类型定义写明「Blob data is only supported on Web」，
+      // 原生端收到 Blob 会抛 "The 'writeFile' input parameters aren't valid"。
+      data: text,
       directory: 'CACHE',
+      // 必须显式指定编码：不传的话插件按 base64 解码，文件会变成乱码且不报错。
+      encoding: 'UTF8',
       recursive: true
     }).then(function (res) {
       return Share.share({
